@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gardien du Capital</title>
+<style>
+:root{color-scheme:light dark}body{font-family:system-ui,sans-serif;max-width:820px;margin:auto;padding:12px;line-height:1.45}
+button,input{font:inherit;padding:8px 12px;margin:3px}section{border:1px solid #8886;border-radius:10px;padding:10px;margin:10px 0;overflow-x:auto}
+td,th{padding:4px 8px;text-align:left;border-bottom:1px solid #8884}table{border-collapse:collapse}
+</style></head><body>
+<h1>🛡️ Gardien du Capital</h1>
+<p>Version d’essai : analyse seulement, aucun ordre réel. Ce n’est pas un conseil financier.</p>
+<section><b>🤖 IA (Google Gemini)</b><br><input id="g" type="password" placeholder="Clé Gemini"><button onclick="analyser()">Analyser avec l’IA</button><button onclick="sentiment()">Sentiment fondamental</button><button onclick="evoluer()">Proposer une évolution</button><div id="oi" style="white-space:pre-wrap"></div></section>
+<button onclick="voir('c')">Crypto</button><button onclick="voir('f')">Forex et métaux</button><button onclick="voir('s')">Positions</button><button onclick="voir('p')">Plan</button><button onclick="voir('x')">Scalping 50 $</button>
+<div id="x" hidden><section><b>Scalping 1 minute, compte virtuel de 50 $, achat seulement</b><ul><li>Entrée : la moyenne EMA 9 passe au-dessus de l’EMA 21, prix au-dessus du VWAP du jour.</li><li>Stop : plus bas des 10 dernières minutes. TP : 3 fois le risque.</li><li>Risque visé : 1 % au maximum, sans levier. Arrêt après 3 pertes dans la journée.</li></ul><button onclick="scalp()">Tester sur les 7 derniers jours</button><div id="ox"></div></section></div> <a href="https://www.investing.com/economic-calendar/" target="_blank" rel="noopener">📅 Calendrier économique</a>
+<div id="s" hidden><button onclick="exporter()">Sauvegarder une copie</button><div id="os"></div></div>
+
+<div id="c"><button onclick="crypto()">Actualiser</button><div id="oc">Chargement…</div></div>
+
+<div id="f" hidden><section>Clé gratuite Twelve Data (twelvedata.com) :<br><input id="k" type="password" placeholder="Collez votre clé"><button onclick="forex()">Analyser</button><br><small>Une analyse complète prend un peu plus d’une minute. La clé reste dans votre navigateur.</small></section><div id="of"></div></div>
+
+<div id="p" hidden><section><h2>Plan de trading (à valider)</h2>
+<h3>Règles communes</h3><ul><li>Capital virtuel : 10 000 $.</li><li>Risque maximal : 1 % par position.</li><li>SMT : 2 trades par jour au maximum, arrêt à -2 %.</li><li>Aucun trade 30 minutes avant et après une annonce majeure.</li><li>Ne jamais déplacer un stop pour agrandir une perte.</li></ul>
+<h3>Crypto : suivi de tendance (BTC, ETH)</h3><ul><li>Entrée : clôture journalière au-dessus du plus haut des clôtures sur 10, 20, 55 jours (un tiers chacun).</li><li>Sortie : clôture sous le plus bas des clôtures sur 5, 10, 27 jours.</li><li>Stop : le niveau de sortie. Objectif (TP) : 5 fois le risque.</li><li>Ni levier ni vente à découvert.</li></ul>
+<h3>SMT divergent (or/argent, EUR/GBP, AUD/NZD, BTC/ETH)</h3><ol><li>Tendance H1 et H4.</li><li>Un actif dépasse le haut ou le bas de la veille, pas l’autre.</li><li>Cassure de structure en M15, à la clôture.</li><li>Entrée au retour dans le FVG ; stop au-delà de l’extrême ; objectif à la liquidité opposée, RR minimal 1:3, maximal 1:5.</li><li>De 7 h à 10 h à Londres ou à New York.</li></ol>
+<p><b>L’application simplifie les étapes 1 (moyenne de 300 bougies M15), 3 et 4.</b> La tendance H1/H4 et les annonces sont à vérifier à la main. La SMT n’est pas backtestée.</p>
+<h3>Avant tout argent réel</h3><ul><li>Au moins 3 mois de suivi virtuel et 50 signaux notés.</li><li>Résultat positif après frais.</li></ul></section></div>
+
+<script>
+const $=id=>document.getElementById(id);
+function voir(x){['c','f','s','p','x'].forEach(i=>$(i).hidden=i!==x)}
+const pct=x=>(100*x).toFixed(1)+' %', moy=a=>a.reduce((s,x)=>s+x,0)/a.length;
+const nb=x=>x.toLocaleString('fr-FR',{maximumFractionDigits:x<10?5:2});
+const vol=c=>{const r=c.slice(1).map((x,i)=>x/c[i]-1),m=moy(r);return Math.sqrt(moy(r.map(x=>(x-m)**2)))};
+
+async function binance(s,i,n){
+  let out=[],end='';
+  while(out.length<n){
+    const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${s}&interval=${i}&limit=1000${end}`);
+    if(!r.ok)throw Error('Binance '+r.status);
+    const d=await r.json();if(!d.length)break;
+    out=d.map(k=>({t:k[0],h:+k[2],l:+k[3],c:+k[4],fin:k[6]})).concat(out);
+    end='&endTime='+(d[0][0]-1);if(d.length<1000)break;
+  }
+  return out.slice(-n);
+}
+
+function tendance(b){
+  const c=b.map(x=>x.c),FRAIS=0.0015;
+  const T=[[10,5],[20,10],[55,27]].map(([n,m])=>({n,m,w:0}));
+  let cap=1,pic=1,dd=0,bh=1,bpic=1,bdd=0,changes=0,expo=0;
+  for(let i=55;i<c.length;i++){
+    for(const t of T){
+      const bas=Math.min(...c.slice(i-t.m,i));
+      if(t.w&&(c[i]<bas||c[i]>=t.tp)){cap*=1-t.w*FRAIS;t.w=0;changes++}
+      else if(!t.w&&c[i]>Math.max(...c.slice(i-t.n,i))){
+        const stop=(c[i]-Math.min(...c.slice(i-t.m+1,i+1)))/c[i];
+        t.w=Math.min(1/3,(0.01/3)/Math.max(stop,0.005));cap*=1-t.w*FRAIS;changes++;t.i=i;t.e=c[i];t.sl=c[i]*(1-stop);t.tp=c[i]*(1+5*stop)}
+    }
+    expo=T.reduce((s,t)=>s+t.w,0);
+    if(i<c.length-1){const r=c[i+1]/c[i]-1;cap*=1+expo*r;bh*=1+r}
+    pic=Math.max(pic,cap);dd=Math.max(dd,1-cap/pic);bpic=Math.max(bpic,bh);bdd=Math.max(bdd,1-bh/bpic);
+  }
+  return {neufs:T.filter(t=>t.w&&t.i===c.length-1),total:cap-1,dd,bh:bh-1,bdd,changes,expo,actifs:T.map(t=>t.w?`${t.n} j : actif, sortie sous ${nb(Math.min(...c.slice(-t.m)))}`:`${t.n} j : entrée au-dessus de ${nb(Math.max(...c.slice(-t.n)))}`)};
+}
+
+function contexte(c,mois=30,an=365){
+  const d=c.at(-1),m200=moy(c.slice(-200)),v=vol(c.slice(-21)),va=vol(c.slice(-366));
+  return `<p>Dernière clôture journalière : <b>${nb(d)}</b><br>Fond : ${d>m200?'haussier':'baissier'} (moyenne 200 jours : ${nb(m200)})<br>Sur 30 jours : ${pct(d/c.at(-1-mois)-1)} ; sur 1 an : ${pct(d/c.at(c.length>an?-1-an:0)-1)}<br>Volatilité : ${v>1.5*va?'🟠 forte, prudence':'🟢 normale'}</p>`;
+}
+
+function fenetre(){
+  const h=z=>+new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hourCycle:'h23',timeZone:z}).format(new Date());
+  return ['Europe/London','America/New_York'].some(z=>h(z)>=7&&h(z)<10);
+}
+
+function smt(nom,A,B,na,nbn){
+  const mb=new Map(B.map(x=>[x.t,x])),P=A.filter(x=>mb.has(x.t)).map(x=>[x,mb.get(x.t)]);
+  if(P.length<100)return `<section><h3>SMT ${nom}</h3>Données insuffisantes.</section>`;
+  const jour=t=>new Date(t).toISOString().slice(0,10),jours=[...new Set(P.map(p=>jour(p[0].t)))];
+  const auj=P.filter(p=>jour(p[0].t)===jours.at(-1)),veille=jours.slice(0,-1).reverse().find(j=>P.filter(p=>jour(p[0].t)===j).length>=48)||jours.at(-2),hier=P.filter(p=>jour(p[0].t)===veille);
+  const casse=(k,haut)=>haut?Math.max(...auj.map(p=>p[k].h))>Math.max(...hier.map(p=>p[k].h)):Math.min(...auj.map(p=>p[k].l))<Math.min(...hier.map(p=>p[k].l));
+  const rend=k=>P.slice(-97).map((p,i,a)=>i?p[k].c/a[i-1][k].c-1:0).slice(1);
+  const x=rend(0),y=rend(1),mx=moy(x),my=moy(y);
+  const corr=x.reduce((s,v,i)=>s+(v-mx)*(y[i]-my),0)/Math.sqrt(x.reduce((s,v)=>s+(v-mx)**2,0)*y.reduce((s,v)=>s+(v-my)**2,0));
+  let msg=[];
+  [na,nbn].forEach((nm,k)=>{const q=P.map(p=>p[k]).slice(-98,-1),a=moy(q.slice(0,-1).map(x=>x.h-x.l));if(q.at(-1).h-q.at(-1).l>3*a)msg.push(`⚡ Gros mouvement sur ${nm} : bougie M15 plus de 3 fois plus grande que d’habitude.`)});
+  for(const haut of [false,true]){
+    const a=casse(0,haut),b=casse(1,haut);
+    if(a!==b)msg.push(`Divergence ${haut?'baissière sur les hauts':'haussière sur les bas'} : ${a?na:nbn} a dépassé le niveau de la veille, pas ${a?nbn:na}.`);
+  }
+  const vieux=Date.now()-P.at(-1)[0].t>45*60000;
+  let prop='';
+  if(!vieux&&corr>=0.6&&fenetre())for(const haut of [false,true]){
+    const a=casse(0,haut);if(a===casse(1,haut))continue;
+    const k=a?1:0,sym=a?nbn:na,q=P.map(p=>p[k]).slice(0,-1),d=haut?-1:1,last=q.at(-1);
+    const av=q.slice(-16,-4),cassure=haut?last.c<Math.min(...av.map(x=>x.l)):last.c>Math.max(...av.map(x=>x.h));
+    if(!cassure||d*(last.c-moy(q.slice(-300).map(x=>x.c)))<0)continue;
+    let e=null;for(let i=q.length-1;i>q.length-6;i--){if(haut&&q[i].h<q[i-2].l){e=q[i].h;break}if(!haut&&q[i].l>q[i-2].h){e=q[i].l;break}}
+    if(e===null)continue;
+    const r=q.slice(-16),sl=haut?Math.max(...r.map(x=>x.h)):Math.min(...r.map(x=>x.l));
+    if(d*(e-sl)<=0)continue;
+    const jj=new Date().toISOString().slice(0,10);
+    if(pos.filter(p=>p.type==='SMT'&&p.jour===jj).length>=2||pos.filter(p=>p.fin===jj&&p.type==='SMT').reduce((t,p)=>t+p.pnl,0)<=-200)continue;
+    const zone=q.slice(-480),but=haut?Math.min(...zone.map(x=>x.l)):Math.max(...zone.map(x=>x.h)),place=d*(but-e)/Math.abs(e-sl);
+    if(place<3){prop+=`<br>Divergence sur ${sym} écartée : objectif à 1:${Math.max(0,place).toFixed(1)}, moins que 1:3.`;continue}
+    const rr=Math.min(place,5),tp=e+rr*(e-sl);
+    ajouter({id:`SMT-${sym}-${jj}-${d}`,type:'SMT',sym,d,e,sl,tp,q:(vol(q.slice(-97).map(x=>x.c))>1.5*vol(q.map(x=>x.c))?50:100)/Math.abs(e-sl),etat:'En attente'});
+    prop+=`<br>📌 <b>${d>0?'ACHAT':'VENTE'} ${sym}</b> : entrée ${nb(e)}, stop ${nb(sl)}, TP ${nb(tp)} (RR 1:${rr.toFixed(1)})`;
+  }
+  const statut=vieux?'🔴 Données anciennes (marché fermé ou retard) : aucun signal':!(corr>=0.6)?'🔴 Corrélation trop faible : SMT non valable':!fenetre()?'🟠 Hors des horaires : observer seulement':msg.length?'🟢 À vérifier à la main (tendance, cassure, FVG, annonces)':'⚪ Aucune divergence';
+  return `<section><h3>SMT ${nom}</h3><p>${statut}<br>Corrélation M15 : ${corr.toFixed(2)}<br>${msg.join('<br>')||'Pas de divergence aujourd’hui.'}${prop||'<br>Aucune position proposée.'}</p></section>`;
+}
+
+let pos=[];try{pos=JSON.parse(localStorage.getItem('positions'))||[]}catch(e){}
+function garder(){try{localStorage.setItem('positions',JSON.stringify(pos))}catch(e){}afficher()}
+const CONSIGNE=`Tu es l'assistant d'analyse de Gardien du Capital. Réponds en français simple, en 450 mots au plus. Utilise uniquement les données fournies, sans inventer de prix, de chiffre ni d'actualité. Si la recherche Google est disponible, cherche : le calendrier économique d'aujourd'hui et de demain (heures UTC), les derniers PIB, inflation, emploi et taux directeurs des États-Unis, de la zone euro et du Royaume-Uni, et les actualités de l'or, de l'argent, du BTC et de l'ETH. Donne la date de chaque chiffre. Si une annonce majeure tombe dans les 30 minutes, avis : À REJETER. Sans recherche, dis que les actualités ne sont pas vérifiées. Tu analyses BTC, ETH, EUR/USD, GBP/USD, AUD/USD, NZD/USD, USD/JPY, l'or et l'argent. Analyse fondamentale : taux des banques centrales (Fed, BCE, BoE, BoJ, RBA, RBNZ), inflation, emploi, PIB, dollar, calendrier ; pour les cryptos, aussi flux des ETF, réglementation et sécurité. Analyse technique : tendance, supports, résistances, volatilité, SMT. Donne par actif un avis fondamental et un avis technique. S'ils se contredisent ou si des données manquent : pas de position. Règles SMT : tendance H1/H4, un seul des deux actifs dépasse le niveau de la veille, cassure M15 à la clôture, entrée au retour dans le FVG, stop au-delà de l'extrême, objectif à la liquidité, RR de 1:3 à 1:5, de 7 h à 10 h à Londres ou New York, risque 1 %. Ne crée jamais de signal ni de niveau d'entrée : seules les règles de l'application le font. Pour chaque position proposée, dis CONFIRMÉE, PRUDENCE ou À REJETER et pourquoi. S'il n'y en a pas, dis quelle condition manque et quoi surveiller.`;
+async function demander(texte){
+  const k=$('g').value.trim();if(!k)throw Error('collez d’abord votre clé Gemini');
+  try{localStorage.setItem('gemini',k)}catch(e){}
+  const appel=async web=>fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':k},body:JSON.stringify({systemInstruction:{parts:[{text:CONSIGNE}]},contents:[{role:'user',parts:[{text:texte}]}],...(web?{tools:[{google_search:{}}]}:{})})});
+  let r=await appel(true);if(!r.ok)r=await appel(false);
+  const d=await r.json();if(!r.ok)throw Error(d.error?.message||r.status);
+  const c=d.candidates?.[0],src=(c?.groundingMetadata?.groundingChunks||[]).slice(0,5).map(x=>x.web?.title).filter(Boolean);
+  return (src.length?'🌐 Recherche web utilisée ('+src.join(', ')+')':'⚠️ Actualités et calendrier NON vérifiés')+'\n\n'+(c?.content?.parts?.map(x=>x.text||'').join('')||'Pas de réponse.');
+}
+async function analyser(){
+  $('oi').textContent='Analyse en cours…';
+  try{$('oi').textContent=await demander('Heure UTC : '+new Date().toISOString()+'\n'+$('oc').textContent+'\n'+$('of').textContent+'\nPositions non clôturées : '+JSON.stringify(pos.filter(p=>!p.fin)))}
+  catch(e){$('oi').textContent='IA indisponible : '+e.message}
+}
+const lire=()=>{try{return JSON.parse(localStorage.getItem('sentiment'))||[]}catch(e){return []}};
+async function lancer(texte,fin){$('oi').textContent='Analyse en cours…';try{const r=await demander(texte);$('oi').textContent=r;fin&&fin(r)}catch(e){$('oi').textContent='IA indisponible : '+e.message}}
+function sentiment(){
+  lancer(`Date : ${new Date().toISOString()}. Analyse en profondeur le sentiment fondamental de EUR/USD, GBP/USD, AUD/USD, NZD/USD, USD/JPY, XAU/USD, XAG/USD, BTC et ETH : banque centrale, données économiques, appétit pour le risque, actualités. Pour chacun : score de -2 (très baissier) à +2 (très haussier), deux raisons datées, ce qui inverserait l'avis, et le changement depuis l'analyse précédente. Sans recherche web, ne donne aucun score. Analyse précédente : ${lire().at(-1)?.texte||'aucune'}`,
+  r=>{if(r.startsWith('🌐'))try{localStorage.setItem('sentiment',JSON.stringify([...lire(),{date:new Date().toISOString(),texte:r}].slice(-20)))}catch(e){}});
+}
+function evoluer(){
+  lancer(`Voici le journal des positions : ${JSON.stringify(pos.slice(-50).map(({ia,...p})=>p))}. Dernier sentiment : ${lire().at(-1)?.texte||'aucun'}. Propose au plus une modification de stratégie, avec le test à faire avant de l'adopter. Ne change pas les règles SMT sans validation. Avec moins de 30 positions clôturées, dis que c'est trop tôt.`);
+}
+async function avis(p){
+  if(!$('g').value)return;
+  try{p.ia=await demander('Nouvelle position proposée : '+JSON.stringify(p)+'. Dernier sentiment fondamental : '+(lire().at(-1)?.texte||'aucun'));garder()}catch(e){}
+}
+function ajouter(p){if(pos.some(x=>x.id===p.id)||pos.some(x=>x.sym===p.sym&&x.type===p.type&&x.tr===p.tr&&!x.fin))return;const d10=pos.filter(x=>x.type===p.type&&x.sortie).slice(-10);if(d10.length===10&&d10.reduce((t,x)=>t+x.pnl,0)<0){p.q*=0.5;p.etat+=' (risque réduit : pertes récentes)'}pos.push({...p,cree:Date.now(),vu:Date.now(),jour:new Date().toISOString().slice(0,10),pnl:0});garder();avis(pos.at(-1))}
+function fermer(p,prix,etat,t){p.etat=etat;p.sortie=prix;p.fin=new Date(t).toISOString().slice(0,10);const frais=/^(BTC|ETH)$/.test(p.sym)?0.0015*p.q*(p.e+prix):0;p.pnl=p.d*(prix-p.e)*p.q-frais}
+function suivre(sym,m15,jours){
+  for(const p of pos.filter(x=>x.sym===sym&&!x.fin)){
+    if(p.type==='Tendance'){
+      jours.forEach((b,i)=>{if(p.fin||b.fin<=p.cree)return;
+        const bas=Math.min(...jours.slice(i-p.m,i).map(x=>x.c));p.sl=Math.max(p.sl,bas);
+        if(b.c>=p.tp)fermer(p,b.c,'TP atteint',b.fin);else if(b.c<bas)fermer(p,b.c,'Sortie (stop)',b.fin)});
+      continue;
+    }
+    if(m15[0].t>p.vu){p.trou=true}
+    for(const b of m15){
+      if(p.fin||b.t<=p.cree)continue;
+      const stop=p.d>0?b.l<=p.sl:b.h>=p.sl,but=p.d>0?b.h>=p.tp:b.l<=p.tp;
+      if(p.etat.startsWith('En attente')){
+        if(p.d>0?b.l<=p.e:b.h>=p.e){p.etat='Ouverte';if(stop)fermer(p,p.sl,'Stop touché',b.t)}
+        else if(but||b.t-p.cree>864e5){p.etat='Annulée';p.fin=new Date(b.t).toISOString().slice(0,10)}
+      }else if(stop)fermer(p,p.sl,'Stop touché',b.t);else if(but)fermer(p,p.tp,'TP atteint',b.t);
+    }
+    p.vu=m15.at(-1).t;
+  }
+  garder();
+}
+function afficher(){
+  const clos=pos.filter(p=>p.sortie),gain=clos.reduce((t,p)=>t+p.pnl,0),ok=clos.filter(p=>p.pnl>0).length;
+  $('os').innerHTML=`<section>Capital virtuel : <b>${nb(10000+gain)} $</b><br>Positions clôturées : ${clos.length}, gagnantes : ${ok}</section><section><table><tr><th>Date</th><th>Position</th><th>Entrée</th><th>Stop</th><th>TP</th><th>Sortie</th><th>État</th><th>Résultat $</th></tr>${[...pos].reverse().map(p=>`<tr><td>${p.jour}</td><td>${p.d>0?'Achat':'Vente'} ${p.sym} (${p.type})</td><td>${nb(p.e)}</td><td>${nb(p.sl)}</td><td>${nb(p.tp)}</td><td>${p.sortie?nb(p.sortie):'-'}</td><td>${p.etat}${p.trou?' ⚠️ à vérifier':''}${p.ia?'<details><summary>Avis IA</summary>'+p.ia.replace(/</g,'&lt;')+'</details>':''}</td><td>${p.pnl.toFixed(2)}</td></tr>`).join('')}</table>${pos.length?'':'Aucune position pour le moment.'}</section>`;
+}
+function exporter(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(pos,null,1)],{type:'application/json'}));a.download='positions.json';a.click()}
+
+function simuler(b,frais){
+  let cap=50,pic=50,dd=0,n=0,g=0,pos1=null,jour='',pv=0,v=0,pertes=0,e9=b[0].c,e21=b[0].c,signal=null;
+  for(let i=1;i<b.length;i++){
+    const x=b[i],j=new Date(x.t).toISOString().slice(0,10);
+    if(j!==jour){jour=j;pv=v=pertes=0}
+    pv+=(x.h+x.l+x.c)/3*x.v;v+=x.v;
+    const a=e9>e21;e9+=(x.c-e9)*0.2;e21+=(x.c-e21)/11;signal=null;
+    if(pos1){
+      const sortie=x.l<=pos1.sl?pos1.sl:x.h>=pos1.tp?pos1.tp:null;
+      if(sortie){const r=pos1.q*(sortie-pos1.e)-frais*pos1.q*(sortie+pos1.e);cap+=r;n++;r>0?g++:pertes++;pos1=null;pic=Math.max(pic,cap);dd=Math.max(dd,1-cap/pic)}
+      continue;
+    }
+    if(i>30&&!a&&e9>e21&&x.c>pv/v&&pertes<3){
+      const sl=Math.min(...b.slice(i-9,i+1).map(y=>y.l));if(sl>=x.c)continue;
+      signal={e:x.c,sl,tp:x.c+3*(x.c-sl)};
+      pos1={...signal,q:Math.min(cap*0.01/(x.c-sl+2*frais*x.c),cap/x.c)};
+    }
+  }
+  return {cap,dd,n,g,signal,ouverte:pos1};
+}
+async function scalp(){
+  const o=$('ox');o.textContent='Chargement de 7 jours de bougies 1 minute…';
+  try{
+    let h='<table><tr><th></th><th>Trades</th><th>Gagnants</th><th>50 $ deviennent (sans frais)</th><th>50 $ deviennent (avec frais)</th><th>Pire chute</th></tr>',live='';
+    for(const s of ['BTCUSDT','ETHUSDT']){
+      const d=[];let end='';
+      for(let k=0;k<11;k++){const r=await fetch(`https://data-api.binance.vision/api/v3/klines?symbol=${s}&interval=1m&limit=1000${end}`);if(!r.ok)throw Error('Binance '+r.status);const j=await r.json();d.unshift(...j.map(y=>({t:y[0],h:+y[2],l:+y[3],c:+y[4],v:+y[5]})));end='&endTime='+(j[0][0]-1)}
+      d.pop();const net=simuler(d,0.001),brut=simuler(d,0),p=net.ouverte;
+      h+=`<tr><td>${s.slice(0,3)}</td><td>${net.n}</td><td>${net.n?pct(net.g/net.n):'-'}</td><td>${brut.cap.toFixed(2)} $</td><td><b>${net.cap.toFixed(2)} $</b></td><td>${pct(net.dd)}</td></tr>`;
+      live+=`<p>${s.slice(0,3)} : ${p?`position d’essai ouverte, entrée ${nb(p.e)}, stop ${nb(p.sl)}, TP ${nb(p.tp)}`:'aucun signal en cours'}</p>`;
+    }
+    o.innerHTML=h+'</table>'+live+'<small>Frais supposés : 0,1 % par achat et par vente, à vérifier sur votre plateforme. Sept jours ne prouvent rien.</small>';
+  }catch(e){o.textContent='Test impossible : '+e.message}
+}
+
+async function crypto(){
+  try{
+    let html='',m=[];
+    for(const s of ['BTCUSDT','ETHUSDT']){
+      const b=(await binance(s,'1d',1600)).filter(x=>x.fin<Date.now());
+      const t=tendance(b),live=await binance(s,'15m',1000);
+      m.push(live);const sym=s.slice(0,3);suivre(sym,live,b);
+      if(!vieux)for(const n of t.neufs)ajouter({id:`T-${sym}-${n.n}-${b.at(-1).t}`,type:'Tendance',tr:n.n,m:n.m,sym,d:1,e:n.e,sl:n.sl,tp:n.tp,q:n.w*10000/n.e,etat:'Ouverte'});
+      const vieux=Date.now()-b.at(-1).fin>2*864e5;
+      html+=`<section><h2>${s.replace('USDT','/USDT')}</h2><p>Prix en direct : <b>${nb(live.at(-1).c)}</b><br>${vieux?'🔴 Données périmées':t.expo?'🟢 Tendance active, exposition prévue : '+pct(t.expo):'⚪ Pas de position : attendre'}</p><p>${t.neufs.map(n=>`📌 <b>ACHAT</b> : entrée ${nb(n.e)}, stop ${nb(n.sl)}, TP ${nb(n.tp)} (RR 1:5)`).join('<br>')||'Aucune nouvelle position aujourd’hui.'}</p><p>${t.actifs.join('<br>')}</p>${contexte(b.map(x=>x.c))}
+      <b>Test sur ${b.length} jours (depuis le ${new Date(b[0].t).toLocaleDateString('fr-FR')}), frais de 0,15 % inclus</b><table><tr><th></th><th>Résultat total</th><th>Pire chute</th></tr><tr><td>Stratégie</td><td>${pct(t.total)}</td><td>${pct(t.dd)}</td></tr><tr><td>Acheter et garder</td><td>${pct(t.bh)}</td><td>${pct(t.bdd)}</td></tr></table><small>${t.changes} opérations. Le passé ne garantit rien.</small></section>`;
+    }
+    $('oc').innerHTML=html+smt('BTC / ETH',m[0],m[1],'BTC','ETH')+`<small>Mis à jour à ${new Date().toLocaleTimeString('fr-FR')}</small>`;
+  }catch(e){$('oc').textContent='Impossible de charger les données. Vérifiez la connexion et ouvrez le fichier dans Chrome. ('+e.message+')'}
+}
+
+let dernier=0;
+async function forex(){
+  const k=$('k').value.trim(),o=$('of');
+  if(!k){o.textContent='Collez d’abord votre clé.';return}
+  if(Date.now()-dernier<61000){o.insertAdjacentHTML('afterbegin','<p>Patientez une minute.</p>');return}
+  dernier=Date.now();try{localStorage.setItem('cle',k)}catch(e){}
+  o.textContent='Chargement…';
+  const get=async(s,i,n)=>{
+    const d=await (await fetch(`https://api.twelvedata.com/time_series?symbol=${s}&interval=${i}&outputsize=${n}&timezone=UTC&apikey=${encodeURIComponent(k)}`)).json();
+    if(!d.values)throw Error(d.message||'pas de données');
+    return d.values.reverse().map(v=>({t:Date.parse(v.datetime.replace(' ','T')+(v.datetime.length>10?'Z':'')),h:+v.high,l:+v.low,c:+v.close}));
+  };
+  let html='';
+  for(const [nom,a,b] of [['EUR / GBP','EUR/USD','GBP/USD'],['Or / Argent','XAU/USD','XAG/USD']]){
+    try{
+      for(const s of [a,b]){const d=await get(s,'1day',1200);d.pop();html+=`<section><h2>${s}</h2>${contexte(d.map(x=>x.c),21,261)}<small>Historique : ${d.length} jours</small></section>`}
+      const A=await get(a,'15min',600),B=await get(b,'15min',600);suivre(a,A);suivre(b,B);html+=smt(nom,A,B,a,b);
+    }catch(e){html+=`<section><b>${nom} indisponible :</b> <span>${String(e.message).replace(/</g,'&lt;')}</span></section>`}
+  }
+  o.innerHTML=html+'<p>Chargement de AUD, NZD et JPY dans une minute (limite gratuite)…</p>';
+  await new Promise(r=>setTimeout(r,61000));
+  try{
+    for(const s of ['AUD/USD','NZD/USD','USD/JPY']){const d=await get(s,'1day',1200);d.pop();html+=`<section><h2>${s}</h2>${contexte(d.map(x=>x.c),21,261)}</section>`}
+    const A=await get('AUD/USD','15min',600),B=await get('NZD/USD','15min',600);suivre('AUD/USD',A);suivre('NZD/USD',B);html+=smt('AUD / NZD',A,B,'AUD/USD','NZD/USD');
+  }catch(e){html+=`<section><b>AUD, NZD, JPY indisponibles :</b> ${String(e.message).replace(/</g,'&lt;')}</section>`}
+  o.innerHTML=html;dernier=Date.now();
+}
+try{$('k').value=localStorage.getItem('cle')||''}catch(e){}
+try{$('g').value=localStorage.getItem('gemini')||''}catch(e){}
+afficher();crypto();setInterval(crypto,5*60000);setInterval(()=>{if($('k').value)forex()},30*60000);
+</script></body></html>
